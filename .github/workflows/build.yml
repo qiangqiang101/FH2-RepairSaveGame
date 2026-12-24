@@ -1,0 +1,103 @@
+name: Build
+
+# Manual runs (Actions > Build > Run workflow) build the mod and upload the
+# package as an artifact. Publishing a release (tag v1.2.3) builds it from the
+# tag and attaches RepairSaveGame-v1.2.3.zip to that release; the tag has to
+# match the VERSION in CMakeLists.txt.
+#
+# The zip goes into the Azimuth folder (next to azimuth.exe):
+#   DWrite.dll                     the FH2 Mod Platform
+#   fh2-mods/RepairSaveGame.dll    the mod
+#   README-RepairSaveGame.md, LICENSE-*.txt
+
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      LLVM_MINGW_VERSION: "20261020"
+    outputs:
+      name: ${{ steps.name.outputs.name }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Install llvm-mingw + ninja
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+          curl -fsSL "https://github.com/mstorsjo/llvm-mingw/releases/download/${LLVM_MINGW_VERSION}/llvm-mingw-${LLVM_MINGW_VERSION}-ucrt-ubuntu-22.04-x86_64.tar.xz" -o llvm-mingw.tar.xz
+          sudo mkdir -p /opt/llvm-mingw
+          sudo tar -xJf llvm-mingw.tar.xz -C /opt/llvm-mingw --strip-components=1
+          echo "/opt/llvm-mingw/bin" >> "$GITHUB_PATH"
+
+      - name: Name the build
+        id: name
+        run: |
+          version=$(sed -n 's/^project([^ ]* VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          echo "CMakeLists.txt version: $version"
+          if [[ "$GITHUB_EVENT_NAME" == "release" ]]; then
+            tag="${GITHUB_REF_NAME#[vV]}"
+            if [[ "$tag" != "$version" ]]; then
+              echo "::error::Release tag $GITHUB_REF_NAME doesn't match VERSION $version in CMakeLists.txt; bump it first."
+              exit 1
+            fi
+            echo "name=RepairSaveGame-${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=RepairSaveGame-v${version}-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_TOOLCHAIN_FILE="$PWD/fh2-mod-platform/cmake/mingw-w64-x86_64.cmake"
+          cmake --build build --target repairsavegame fh2mod_platform
+
+      - name: Package into dist/
+        run: |
+          set -euo pipefail
+          mkdir -p dist/fh2-mods
+          cp build/RepairSaveGame.dll dist/fh2-mods/
+          # The platform ships as DWrite.dll only: Azimuth 1.0.3 and later don't load d3dcompiler_47.dll.
+          cp build/fh2-mod-platform/DWrite.dll dist/
+          if [ -e dist/d3dcompiler_47.dll ]; then echo "::error::d3dcompiler_47.dll must not ship"; exit 1; fi
+          cp README.md dist/README-RepairSaveGame.md
+          cp LICENSE dist/LICENSE-RepairSaveGame.txt
+          cp fh2-mod-platform/LICENSE dist/LICENSE-FH2ModPlatform.txt
+          cp fh2-mod-platform/third_party/minhook/LICENSE.txt dist/LICENSE-MinHook.txt
+          find dist -type f | sort
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.name.outputs.name }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build.outputs.name }}
+          path: dist
+
+      - name: Zip
+        run: cd dist && zip -r -9 "../${{ needs.build.outputs.name }}.zip" .
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" "${{ needs.build.outputs.name }}.zip" --repo "$GITHUB_REPOSITORY" --clobber
