@@ -6,6 +6,8 @@ livery, the way the game does after a paint job.
 
 RepairSaveGame is a mod for the [FH2 Mod Platform](https://github.com/Trinculo54/fh2-mod-platform).
 
+![GridCarMenu](gcm.png)
+
 ## Why pictures go missing
 
 Each car in your garage has its picture saved as a small save file of its own (`GarageThumbnail_<car>_<date>` in
